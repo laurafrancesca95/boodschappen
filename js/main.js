@@ -4,7 +4,7 @@ import {
   DAY_SHORT, DAY_LONG, dateKey, fromKey, todayKey, startOfWeek, addDays, weekDays, weekLabel, relWeek,
   fmtMinutes, computeList, isPantry, togglePantry,
 } from './model.js';
-import { parseLine, fmtQty, categorize, CATEGORIES, coreName } from './ingredients.js';
+import { parseLine, fmtQty, categorize, CATEGORIES, coreName, scaleQty } from './ingredients.js';
 import { importFromUrl, parseRecipeText, ocrImage, shrinkImage, extractUrl } from './importer.js';
 import { seed } from './seed.js';
 import { firebaseConfig } from './firebase-config.js';
@@ -21,7 +21,7 @@ function allTags() {
 }
 const sameTag = (a, b) => a.toLocaleLowerCase('nl') === b.toLocaleLowerCase('nl');
 const cleanTag = (v) => { const t = String(v || '').replace(/\s+/g, ' ').trim().slice(0, 30); return t && t.charAt(0).toLocaleUpperCase('nl') + t.slice(1); };
-const ui = { fold: { pantry: false, staples: false }, weekStart: startOfWeek(), search: '', tag: 'Alles', draft: null, wide: false };
+const ui = { srv: {}, fold: { pantry: false, staples: false }, weekStart: startOfWeek(), search: '', tag: 'Alles', draft: null, wide: false };
 const $view = () => document.getElementById('view');
 const $side = () => document.getElementById('side');
 const wideMQ = matchMedia('(min-width: 900px)');
@@ -29,8 +29,8 @@ const wideMQ = matchMedia('(min-width: 900px)');
 // ---------- Router ----------
 function route() {
   const h = location.hash.replace(/^#\/?/, '');
-  const [name = 'week', id] = h.split('/');
-  return { name: name || 'week', id: id && decodeURIComponent(id) };
+  const [name = 'week', id, sub] = h.split('/');
+  return { name: name || 'week', id: id && decodeURIComponent(id), sub: sub && decodeURIComponent(sub) };
 }
 const go = (hash) => { if (location.hash !== hash) location.hash = hash; else render(); };
 
@@ -127,7 +127,7 @@ function addEntry(date, pick, replaceId) {
   const r = pick.recipeId ? store.state.recipes[pick.recipeId] : null;
   return store.update('menu', (m) => {
     const arr = m[date] || [];
-    const entry = { id: replaceId || uid(), ...pick, servings: r?.servings || null };
+    const entry = { id: replaceId || uid(), ...pick, servings: pick.servings || r?.servings || null };
     const idx = arr.findIndex((e) => e.id === replaceId);
     if (idx >= 0) arr[idx] = entry; else arr.push(entry);
     m[date] = arr;
@@ -143,8 +143,10 @@ function entrySheet(date, entryId) {
   const s = openSheet(`
     <div class="eb">${esc(dayName)}</div>
     <h3 class="sheet-title">${esc(r ? r.title : entry.note || 'Recept')}</h3>
-    ${r ? `<div class="stepper-row"><span>${icon('users')} Personen</span>
-      <div class="stepper"><button data-srv="-1" aria-label="Minder">${icon('minus')}</button><b id="srv">${entry.servings || r.servings || '?'}</b><button data-srv="1" aria-label="Meer">${icon('plus')}</button></div></div>` : ''}
+    ${r && r.servings ? `<div class="stepper-row"><span>${icon('users')} Personen</span>
+      <div class="stepper"><button data-srv="-1" aria-label="Minder">${icon('minus')}</button><b id="srv">${entry.servings || r.servings}</b><button data-srv="1" aria-label="Meer">${icon('plus')}</button></div></div>
+      <p class="hint srv-hint">De hoeveelheden in het recept en op de boodschappenlijst rekenen mee.</p>` : ''}
+    ${r && !r.servings ? `<p class="hint srv-hint">Bij dit recept staat niet voor hoeveel personen het is. Vul dat in via Bekijk recept, Wijzig; dan kun je hier het aantal personen aanpassen en rekenen de hoeveelheden mee.</p>` : ''}
     <div class="menu-list">
       ${r ? `<button data-do="open">${icon('book')}Bekijk recept</button>` : ''}
       <button data-do="swap">${icon('swap')}Ander recept kiezen</button>
@@ -154,7 +156,7 @@ function entrySheet(date, entryId) {
   s.addEventListener('click', (e) => {
     const sv = e.target.closest('[data-srv]');
     if (sv) {
-      const cur = entry.servings || r.servings || 2;
+      const cur = entry.servings || r.servings;
       entry.servings = Math.max(1, Math.min(20, cur + +sv.dataset.srv));
       s.querySelector('#srv').textContent = entry.servings;
       store.update('menu', (m) => { const x = (m[date] || []).find((y) => y.id === entryId); if (x) x.servings = entry.servings; });
@@ -164,7 +166,7 @@ function entrySheet(date, entryId) {
     const act = b.dataset.do;
     closeSheet();
     setTimeout(() => {
-      if (act === 'open') go(`#/recept/${r.id}`);
+      if (act === 'open') go(`#/recept/${r.id}/${encodeURIComponent(date + '~' + entryId)}`);
       if (act === 'swap') pickRecipeSheet((p) => addEntry(date, p, entryId));
       if (act === 'more') pickRecipeSheet((p) => addEntry(date, p));
       if (act === 'remove') {
@@ -180,7 +182,7 @@ function makeList() {
   const ws = dateKey(ui.weekStart);
   const cur = store.state.list;
   if (cur.weekStart !== ws) {
-    store.update('list', (l) => ({ weekStart: ws, checked: {}, pantry: {}, staples: {}, manual: l.manual.filter((m) => !m.checked) }));
+    store.update('list', (l) => ({ weekStart: ws, checked: {}, pantry: {}, staples: {}, cleared: {}, manual: l.manual.filter((m) => !m.checked) }));
   }
   if (!ui.wide) go('#/lijst'); else toast('De lijst gebruikt nu deze week');
 }
@@ -323,13 +325,24 @@ function startDraft(data, notice = '') {
   go('#/bewerk/nieuw');
 }
 
-function viewRecipe({ id }) {
+/** Weekmenu-gerecht waar dit recept vandaan geopend is (route #/recept/id/datum~entryId). */
+function menuEntryFor(r, sub) {
+  if (!sub) return null;
+  const [date, eid] = sub.split('~');
+  const entry = (store.state.menu[date] || []).find((e) => e.id === eid && e.recipeId === r.id);
+  return entry ? { date, entry } : null;
+}
+
+function viewRecipe({ id, sub }) {
   const r = store.state.recipes[id];
   if (!r) return `<div class="empty-state"><b>Recept niet gevonden</b><a class="btn" href="#/recepten">Naar recepten</a></div>`;
+  const fromMenu = menuEntryFor(r, sub);
+  const people = r.servings ? (fromMenu?.entry.servings || ui.srv[r.id] || r.servings) : null;
+  const factor = r.servings && people ? people / r.servings : 1;
   const ings = (r.ingredients || []).map((raw, i) => {
     const p = parseLine(raw);
     const pan = p && isPantry(p.name);
-    const qty = p ? fmtQty(p.qty, p.unit) : '';
+    const qty = p ? fmtQty(scaleQty(p.qty, factor, p.unit), p.unit) : '';
     return `<li><span class="q">${esc(qty)}</span><span class="n">${esc(p ? p.name : raw)}${p?.note ? ` <small>${esc(p.note)}</small>` : ''}</span>
       ${p ? `<button class="jar ${pan ? 'on' : ''}" data-action="toggle-pantry" data-i="${i}" aria-pressed="${pan}" title="${pan ? 'Staat in je voorraadkast' : 'Markeer als voorraadkast'}">${icon('jar')}</button>` : ''}</li>`;
   }).join('');
@@ -339,13 +352,12 @@ function viewRecipe({ id }) {
   return `
   <div class="detail">
     <div class="hero">${thumb(r, 'hero-img')}
-      <a class="iconbtn float" href="#/recepten" aria-label="Terug">${icon('left')}</a>
+      <a class="iconbtn float" href="${fromMenu ? '#/week' : '#/recepten'}" aria-label="Terug">${icon('left')}</a>
     </div>
     <div class="detail-body">
       <h1>${esc(r.title)}</h1>
       <div class="meta">
         ${r.minutes ? `<span>${icon('clock', 'sm')}${fmtMinutes(r.minutes)}</span>` : ''}
-        ${r.servings ? `<span>${icon('users', 'sm')}${r.servings} personen</span>` : ''}
         ${(r.tags || []).map((t) => `<span class="tagpill">${esc(t)}</span>`).join('')}
       </div>
       <div class="row-btns left">
@@ -355,6 +367,9 @@ function viewRecipe({ id }) {
       </div>
       <section class="card">
         <h2>Ingrediënten</h2>
+        ${r.servings ? `<div class="stepper-row srv-row"><span>${icon('users')} Voor ${people === 1 ? '1 persoon' : `${people} personen`}</span>
+          <div class="stepper"><button data-action="recipe-srv" data-d="-1" aria-label="Minder personen">${icon('minus')}</button><b>${people}</b><button data-action="recipe-srv" data-d="1" aria-label="Meer personen">${icon('plus')}</button></div></div>
+        ${people !== r.servings ? `<p class="hint">Omgerekend van ${r.servings} naar ${people} personen.${fromMenu ? ' Zo staat het ook in het weekmenu en op de lijst.' : ''}</p>` : fromMenu ? `<p class="hint">Aantal personen geldt voor dit gerecht in het weekmenu.</p>` : ''}` : ''}
         <p class="hint">${icon('jar', 'xs')} Tik op het potje om iets als voorraadkast-ingrediënt te markeren.</p>
         <ul class="ing">${ings || '<li class="muted">Nog geen ingrediënten.</li>'}</ul>
       </section>
@@ -378,7 +393,7 @@ function planSheet(recipeId) {
   const s = openSheet(`<h3 class="sheet-title">Wanneer eten jullie ${esc(r.title)}?</h3>${html}`, { wide: true });
   s.addEventListener('click', (e) => {
     const b = e.target.closest('[data-date]'); if (!b) return;
-    addEntry(b.dataset.date, { recipeId }).then(() => {});
+    addEntry(b.dataset.date, { recipeId, ...(ui.srv[recipeId] ? { servings: ui.srv[recipeId] } : {}) }).then(() => {});
     closeSheet();
     const d = fromKey(b.dataset.date);
     toast(`Op ${DAY_LONG[(d.getDay() + 6) % 7].toLowerCase()} ${d.getDate()} gezet`, { label: 'Bekijk', fn: () => { ui.weekStart = startOfWeek(d); go('#/week'); } });
@@ -600,7 +615,8 @@ function viewList(_r, compact = false) {
   ${L.groups.map((g) => `<div class="grp"><h5>${esc(g.label)}</h5>${g.items.map(item).join('')}</div>`).join('')}
   ${L.done.length ? `<details class="grp done-grp"><summary><h5>In de mand (${L.done.length})</h5>${icon('down', 'xs')}</summary>${L.done.map(item).join('')}</details>` : ''}
   ${empty ? `<div class="empty-state">${icon('cart')}<b>De lijst is nog leeg</b><p>${L.recipeCount ? '' : 'Kies recepten in het weekmenu, dan komen de ingrediënten hier vanzelf. '}Losse dingen voeg je hierboven toe.</p>${compact ? '' : `<a class="btn ghost" href="#/week">Naar weekmenu</a>`}</div>` : ''}
-  ${!empty && !compact ? `<button class="btn ghost wide" data-action="clear-list">${icon('trash', 'sm')}Lijst opnieuw beginnen</button>` : ''}`;
+  ${!empty && !compact ? `<button class="btn wide danger" data-action="wipe-list">${icon('trash', 'sm')}Verwijder alles</button>` : ''}
+  ${!compact && (!empty || Object.keys(store.state.list.cleared || {}).length) ? `<button class="btn ghost wide" data-action="clear-list">${icon('repeat', 'sm')}Lijst opnieuw beginnen</button>` : ''}`;
 }
 
 function listWeekSheet() {
@@ -611,7 +627,7 @@ function listWeekSheet() {
   s.addEventListener('click', (e) => {
     const b = e.target.closest('[data-w]'); if (!b) return;
     closeSheet();
-    if (b.dataset.w !== cur) store.update('list', (l) => ({ weekStart: b.dataset.w, checked: {}, pantry: {}, staples: {}, manual: l.manual.filter((m) => !m.checked) }));
+    if (b.dataset.w !== cur) store.update('list', (l) => ({ weekStart: b.dataset.w, checked: {}, pantry: {}, staples: {}, cleared: {}, manual: l.manual.filter((m) => !m.checked) }));
   });
 }
 
@@ -700,6 +716,16 @@ const actions = {
     await store.update('recipes', (rs) => { delete rs[r.id]; });
     go('#/recepten'); toast('Recept verwijderd');
   },
+  'recipe-srv': (el) => {
+    const { id, sub } = route();
+    const r = store.state.recipes[id];
+    if (!r?.servings) return;
+    const fromMenu = menuEntryFor(r, sub);
+    const cur = fromMenu?.entry.servings || ui.srv[id] || r.servings;
+    const next = Math.max(1, Math.min(20, cur + +el.dataset.d));
+    if (fromMenu) store.update('menu', (m) => { const x = (m[fromMenu.date] || []).find((y) => y.id === fromMenu.entry.id); if (x) x.servings = next; });
+    else { ui.srv[id] = next; render(); }
+  },
   'toggle-pantry': (el) => {
     const r = store.state.recipes[route().id];
     const p = parseLine(r.ingredients[+el.dataset.i]);
@@ -748,9 +774,22 @@ const actions = {
   },
   'focus-add': () => document.getElementById('add-item')?.focus(),
   'list-week': listWeekSheet,
+  'wipe-list': async () => {
+    if (!(await confirmSheet('Alles van de lijst verwijderen?', 'Alle boodschappen gaan van de lijst, ook die uit het weekmenu. Het weekmenu zelf blijft staan. Zet je daarna een nieuw recept in het weekmenu, dan komen alleen die ingrediënten erbij.', 'Verwijder alles'))) return;
+    const L = computeList();
+    const before = structuredClone(store.state.list);
+    store.update('list', (l) => {
+      const cleared = { ...(l.cleared || {}) };
+      for (const it of [...L.groups.flatMap((g) => g.items), ...L.done, ...L.pantryItems, ...L.stapleItems]) {
+        if (!it.manual) cleared[it.key] = it.qtyText || '';
+      }
+      return { ...l, checked: {}, pantry: {}, staples: {}, cleared, manual: [] };
+    });
+    toast('Lijst leeggemaakt', { label: 'Ongedaan maken', fn: () => store.update('list', () => before) });
+  },
   'clear-list': async () => {
-    if (!(await confirmSheet('Lijst opnieuw beginnen?', 'Alle vinkjes, voorraad-antwoorden en losse items worden gewist. De ingrediënten uit het weekmenu en de standaard boodschappen blijven staan.', 'Opnieuw beginnen'))) return;
-    store.update('list', (l) => ({ ...l, checked: {}, pantry: {}, staples: {}, manual: [] }));
+    if (!(await confirmSheet('Lijst opnieuw beginnen?', 'Alle vinkjes, voorraad-antwoorden en losse items worden gewist. Alle ingrediënten uit het weekmenu en de standaard boodschappen komen weer op de lijst.', 'Opnieuw beginnen'))) return;
+    store.update('list', (l) => ({ ...l, checked: {}, pantry: {}, staples: {}, cleared: {}, manual: [] }));
   },
   'del-pantry': (el) => {
     const item = store.state.pantry.find((p) => p.id === el.dataset.id);

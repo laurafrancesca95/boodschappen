@@ -12,7 +12,7 @@
 // Collecties:
 //   recipes : { [id]: Recipe }
 //   menu    : { [yyyy-mm-dd]: [{ id, recipeId?, note?, servings? }] }
-//   list    : { weekStart, checked: {key:true}, pantry: {key:'have'|'need'}, staples: {id:'have'|'need'} (leeg = nog checken, staat wel op de lijst), manual: [{id,name,qty,cat,checked}] }
+//   list    : { weekStart, checked: {key:true}, pantry: {key:'have'|'need'}, staples: {id:'have'|'need'} (leeg = nog checken, staat wel op de lijst), cleared: {key:qtyText} (weggehaald met 'Verwijder alles'), manual: [{id,name,qty,cat,checked}] }
 //   pantry  : [{ id, name }]
 //   staples : [{ id, name, qty, cat? }] (standaard boodschappen; staan elke week op de lijst tenzij 'In huis')
 //   tags    : [naam] (eigen receptfilters; null = nog de standaardlijst)
@@ -24,7 +24,7 @@ const COLLECTIONS = ['recipes', 'menu', 'list', 'pantry', 'staples', 'tags', 'me
 export const DEFAULTS = () => ({
   recipes: {},
   menu: {},
-  list: { weekStart: null, checked: {}, pantry: {}, staples: {}, manual: [] },
+  list: { weekStart: null, checked: {}, pantry: {}, staples: {}, cleared: {}, manual: [] },
   pantry: [],
   staples: [],
   tags: null,

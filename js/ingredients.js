@@ -248,7 +248,16 @@ function prettyName(n) {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-export function scaleQty(qty, factor) {
+/** Hoeveelheid omrekenen naar een ander aantal personen, afgerond op iets wat je echt afweegt of telt. */
+export function scaleQty(qty, factor, unit) {
   if (qty == null) return null;
-  return qty * factor;
+  if (!factor || factor === 1) return qty;
+  const q = qty * factor;
+  const def = unit ? UNIT_ALIAS.get(unit) : null;
+  const metric = def && (def.fam === 'mass' || def.fam === 'vol');
+  if (metric && q * def.factor >= 20) return Math.round((q * def.factor) / 5) * 5 / def.factor;
+  if (q >= 10) return Math.round(q);
+  const whole = Math.floor(q), frac = q - whole;
+  for (const t of [1 / 3, 2 / 3]) if (Math.abs(frac - t) < 0.04) return whole + t;
+  return Math.max(0.25, Math.round(q * 4) / 4);
 }

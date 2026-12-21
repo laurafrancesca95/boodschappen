@@ -93,7 +93,7 @@ export async function createHousehold(user) {
   const id = newCode();
   await F.setDoc(F.doc(db, 'households', id), { members: [user.uid], emails: { [user.uid]: user.email || '' }, createdAt: F.serverTimestamp() });
   const b = F.writeBatch(db);
-  for (const s of ['menu', 'list', 'pantry', 'staples']) b.set(F.doc(db, 'households', id, 'state', s), s === 'list' ? { weekStart: null, checked: {}, pantry: {}, staples: {}, manual: {} } : {});
+  for (const s of ['menu', 'list', 'pantry', 'staples']) b.set(F.doc(db, 'households', id, 'state', s), s === 'list' ? { weekStart: null, checked: {}, pantry: {}, staples: {}, cleared: {}, manual: {} } : {});
   b.set(F.doc(db, 'users', user.uid), { householdId: id, email: user.email || '' });
   await b.commit();
   return id;
@@ -136,7 +136,7 @@ function toRemote(c, data, prevRemote) {
     let max = Math.max(-1, ...Object.values(prev).map((m) => m.o ?? -1));
     const manual = {};
     for (const m of data.manual || []) manual[m.id] = { ...m, o: prev[m.id]?.o ?? ++max };
-    return { weekStart: data.weekStart ?? null, checked: data.checked || {}, pantry: data.pantry || {}, staples: data.staples || {}, manual };
+    return { weekStart: data.weekStart ?? null, checked: data.checked || {}, pantry: data.pantry || {}, staples: data.staples || {}, cleared: data.cleared || {}, manual };
   }
   return data || {};
 }
@@ -152,7 +152,7 @@ function fromRemote(c, r) {
   }
   if (c === 'list') {
     const manual = Object.values(r.manual || {}).sort((a, b) => (a.o - b.o) || String(a.id).localeCompare(b.id)).map(({ o, ...m }) => m);
-    return { weekStart: r.weekStart ?? null, checked: r.checked || {}, pantry: r.pantry || {}, staples: r.staples || {}, manual };
+    return { weekStart: r.weekStart ?? null, checked: r.checked || {}, pantry: r.pantry || {}, staples: r.staples || {}, cleared: r.cleared || {}, manual };
   }
   return r;
 }
