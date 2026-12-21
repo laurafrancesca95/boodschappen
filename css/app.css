@@ -403,3 +403,5 @@ textarea { resize: vertical; line-height: 1.5; }
 .code-small { letter-spacing: .08em; color: var(--p-deep); user-select: all; }
 /* Inlog- en huishoudscherm over de volle breedte, ook op desktop (waar .app een raster met kolommen is) */
 .app > .gate { grid-column: 1 / -1; grid-row: 1 / -1; }
+.srv-row { margin: 4px 0 8px; padding-left: 0; }
+.srv-hint { margin: 8px 2px 0; display: block; }

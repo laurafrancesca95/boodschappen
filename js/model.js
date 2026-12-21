@@ -1,6 +1,6 @@
 // Afgeleide gegevens: weken, datums en de boodschappenlijst.
 import { store } from './store.js';
-import { parseLine, aggregate, categorize, matchesPantry, CATEGORIES, coreName } from './ingredients.js';
+import { parseLine, aggregate, categorize, matchesPantry, CATEGORIES, coreName, scaleQty } from './ingredients.js';
 
 export const DAY_SHORT = ['ma', 'di', 'wo', 'do', 'vr', 'za', 'zo'];
 export const DAY_LONG = ['Maandag', 'Dinsdag', 'Woensdag', 'Donderdag', 'Vrijdag', 'Zaterdag', 'Zondag'];
@@ -62,14 +62,18 @@ export function computeList() {
       for (const raw of r.ingredients || []) {
         const p = parseLine(raw);
         if (!p) continue;
-        lines.push({ name: p.name, qty: p.qty == null ? null : p.qty * factor, unit: p.unit, recipe: r.title });
+        lines.push({ name: p.name, qty: scaleQty(p.qty, factor, p.unit), unit: p.unit, recipe: r.title });
       }
     }
   }
   const agg = aggregate(lines);
+  // 'Verwijder alles': weggehaalde items blijven weg zolang hun hoeveelheid niet verandert
+  const cleared = list.cleared || {};
+  const isCleared = (key, qty) => key in cleared && cleared[key] === (qty || '');
   const pantryItems = [];
   const items = [];
   for (const a of agg) {
+    if (isCleared(a.key, a.qtyText)) continue;
     const hit = matchesPantry(a.name, pantry);
     const item = { ...a, cat: categorize(a.name), fromMenu: true, checked: !!list.checked[a.key] };
     if (hit) {
@@ -81,6 +85,7 @@ export function computeList() {
   const stapleState = list.staples || {};
   const stapleItems = [];
   for (const s of staples) {
+    if (isCleared('s:' + s.id, s.qty)) continue;
     const item = { key: 's:' + s.id, id: s.id, name: s.name, qtyText: s.qty || '', cat: s.cat || categorize(s.name), staple: true, checked: !!list.checked['s:' + s.id], recipes: [] };
     item.stapleState = stapleState[s.id] || null; // null = nog niet gecheckt (staat wel op de lijst)
     stapleItems.push(item);
